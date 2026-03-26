@@ -32,6 +32,20 @@ def chat(system_prompt, user_message, max_tokens=1024):
         return None
 
 
+def chat_json(system_prompt, user_message, max_tokens=512):
+    raw = chat(system_prompt, user_message, max_tokens)
+    if not raw:
+        return None
+    try:
+        if "```" in raw:
+            m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
+            if m:
+                raw = m.group(1).strip()
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
 def chat_with_tools(messages, tools, max_tokens=1024):
     """Single-turn tool call: returns the assistant message (may contain tool_calls)."""
     try:

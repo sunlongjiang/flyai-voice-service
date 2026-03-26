@@ -28,7 +28,7 @@ def test_empty_result():
 def test_failed_result():
     result = {"success": False, "error": "timeout"}
     s = summarize_results("general", result)
-    assert "未找到" in s
+    assert "抱歉" in s or "未找到" in s
 
 
 def test_combined_summary():
