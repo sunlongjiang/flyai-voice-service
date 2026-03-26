@@ -60,17 +60,22 @@ app.post('/api/search', concurrencyGuard, async (req, res) => {
   }
 });
 
-// Route: flight search
+// Route: flight search — fallback to fast-search if no origin/destination
 app.post('/api/flight', concurrencyGuard, async (req, res) => {
-  const { query, date } = req.body;
+  const { query, origin, destination, date } = req.body;
   const requestId = req.headers['x-request-id'] || '';
-  if (!query) return res.status(400).json({ success: false, error: 'missing_query', message: '缺少 query 参数' });
+  if (!query && !origin) return res.status(400).json({ success: false, error: 'missing_query', message: '缺少 query 或 origin 参数' });
 
-  log('info', 'flight search', { query, date, request_id: requestId });
+  log('info', 'flight search', { query, origin, destination, date, request_id: requestId });
   try {
-    const args = ['--query', query];
-    if (date) args.push('--date', date);
-    const result = await runFlyaiCommand('fliggy-flight-search', args);
+    let result;
+    if (origin && destination) {
+      const args = ['--origin', origin, '--destination', destination];
+      if (date) args.push('--dep-date', date);
+      result = await runFlyaiCommand('search-flight', args);
+    } else {
+      result = await runFlyaiCommand('fliggy-fast-search', ['--query', query || `${origin}到${destination}的机票`]);
+    }
     res.json({ success: true, data: result.data, duration: result.duration });
   } catch (err) {
     log('error', 'flight search failed', { query, error: err.error, request_id: requestId });
@@ -78,7 +83,7 @@ app.post('/api/flight', concurrencyGuard, async (req, res) => {
   }
 });
 
-// Route: hotel search
+// Route: hotel search — fallback to fast-search if no dest-name
 app.post('/api/hotel', concurrencyGuard, async (req, res) => {
   const { query, checkin, checkout } = req.body;
   const requestId = req.headers['x-request-id'] || '';
@@ -86,10 +91,14 @@ app.post('/api/hotel', concurrencyGuard, async (req, res) => {
 
   log('info', 'hotel search', { query, checkin, checkout, request_id: requestId });
   try {
-    const args = ['--query', query];
-    if (checkin) args.push('--checkin', checkin);
-    if (checkout) args.push('--checkout', checkout);
-    const result = await runFlyaiCommand('fliggy-hotel-search', args);
+    let result;
+    if (checkin) {
+      const args = ['--dest-name', query, '--check-in-date', checkin];
+      if (checkout) args.push('--check-out-date', checkout);
+      result = await runFlyaiCommand('search-hotels', args);
+    } else {
+      result = await runFlyaiCommand('search-hotels', ['--dest-name', query]);
+    }
     res.json({ success: true, data: result.data, duration: result.duration });
   } catch (err) {
     log('error', 'hotel search failed', { query, error: err.error, request_id: requestId });
@@ -97,15 +106,23 @@ app.post('/api/hotel', concurrencyGuard, async (req, res) => {
   }
 });
 
-// Route: POI search
+// Route: POI search — fallback to fast-search if no city
 app.post('/api/poi', concurrencyGuard, async (req, res) => {
-  const { query } = req.body;
+  const { query, city, category } = req.body;
   const requestId = req.headers['x-request-id'] || '';
-  if (!query) return res.status(400).json({ success: false, error: 'missing_query', message: '缺少 query 参数' });
+  if (!query && !city) return res.status(400).json({ success: false, error: 'missing_query', message: '缺少 query 或 city 参数' });
 
-  log('info', 'poi search', { query, request_id: requestId });
+  log('info', 'poi search', { query, city, category, request_id: requestId });
   try {
-    const result = await runFlyaiCommand('fliggy-poi-search', ['--query', query]);
+    let result;
+    if (city) {
+      const args = ['--city-name', city];
+      if (query) args.push('--keyword', query);
+      if (category) args.push('--category', category);
+      result = await runFlyaiCommand('search-poi', args);
+    } else {
+      result = await runFlyaiCommand('fliggy-fast-search', ['--query', query]);
+    }
     res.json({ success: true, data: result.data, duration: result.duration });
   } catch (err) {
     log('error', 'poi search failed', { query, error: err.error, request_id: requestId });

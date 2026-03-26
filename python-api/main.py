@@ -10,9 +10,8 @@ from fastapi.staticfiles import StaticFiles
 
 from cache import TTLCache
 from session import SessionStore
-from intent import detect_intent, is_followup, rewrite_query
-from client import call_node_service, check_node_health
-from summarizer import summarize_results
+from agent import run_agent
+from client import check_node_health
 
 app = FastAPI(title="FlyAI Voice Service")
 
@@ -21,14 +20,13 @@ sessions = SessionStore()
 
 STATIC_DIR = Path(__file__).parent.parent / "web-console" / "dist"
 
-# Structured logging
+
 def log(level, msg, **kwargs):
     entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "level": level, "service": "python-api", "msg": msg}
     entry.update(kwargs)
     print(json.dumps(entry, ensure_ascii=False))
 
 
-# Periodic cleanup
 async def cleanup_task():
     while True:
         await asyncio.sleep(60)
@@ -70,117 +68,64 @@ async def voice_query(request: Request):
             "error": "invalid_request", "message": "缺少 text 字段"
         })
 
-    # Check session context for follow-up
+    # Session context for multi-turn
     context = sessions.get(session_id) if session_id else None
-    original_text = text
-
-    if context and is_followup(text, context):
-        text = rewrite_query(text, context)
-        log("info", "query rewritten", request_id=request_id, original=original_text, rewritten=text)
-
-    # Intent detection
-    intent, words = detect_intent(text)
 
     # Cache check
-    cache_key = f"{intent}:{text}"
+    cache_key = f"agent:{text}"
     cached = cache.get(cache_key)
     if cached:
         latency = time.time() - start_time
-        log("info", "cache hit", request_id=request_id, query=text, intent=intent, latency_ms=int(latency * 1000))
+        log("info", "cache hit", request_id=request_id, query=text, latency_ms=int(latency * 1000))
         return {
-            "type": intent,
+            "type": "agent",
             "data": cached.get("data"),
             "summary": cached.get("summary", ""),
             "raw": cached,
             "meta": {
-                "intent": intent, "words": words, "cached": True,
-                "latency_ms": int(latency * 1000), "request_id": request_id,
+                "cached": True, "latency_ms": int(latency * 1000),
+                "request_id": request_id, "tool_calls": cached.get("tool_calls", []),
             },
         }
 
-    # Execute search
-    if intent == "combined":
-        result = await _combined_search(text, request_id)
-    else:
-        endpoint = {
-            "flight": "/api/flight",
-            "hotel": "/api/hotel",
-            "poi": "/api/poi",
-        }.get(intent, "/api/search")
-        result = await call_node_service(endpoint, {"query": text}, request_id)
-
-    # Generate TTS summary
-    summary = summarize_results(intent, result)
+    # Run LLM Agent
+    result = await run_agent(text, session_context=context, request_id=request_id)
 
     # Cache successful results
     if result.get("success"):
-        cache.set(cache_key, {**result, "summary": summary})
+        cache.set(cache_key, result)
 
     # Update session
     if session_id:
         sessions.update(session_id, {
-            "query": original_text,
-            "intent": intent,
-            "last_result": result,
+            "query": text,
+            "summary": result.get("summary", ""),
+            "tool_calls": result.get("tool_calls", []),
         })
 
     latency = time.time() - start_time
-    log("info", "query completed",
-        request_id=request_id, query=text, intent=intent,
-        success=result.get("success", False), cached=False,
+    tool_count = len(result.get("tool_calls", []))
+    log("info", "agent query completed",
+        request_id=request_id, query=text,
+        tool_calls=tool_count, success=result.get("success", False),
         latency_ms=int(latency * 1000))
 
-    if not result.get("success"):
-        error = result.get("error", "unknown")
-        message = result.get("message", "查询失败")
-        status_map = {
-            "service_unavailable": 502,
-            "circuit_open": 502,
-            "service_busy": 503,
-            "timeout": 504,
-        }
-        status_code = status_map.get(error, 502)
-        return JSONResponse(status_code=status_code, content={
-            "error": error, "message": message
+    if not result.get("success") and not result.get("summary"):
+        return JSONResponse(status_code=502, content={
+            "error": "agent_failed", "message": "查询失败，请稍后重试"
         })
 
     return {
-        "type": intent,
+        "type": "agent",
         "data": result.get("data"),
-        "summary": summary,
+        "summary": result.get("summary", ""),
         "raw": result,
         "meta": {
-            "intent": intent, "words": words, "cached": False,
-            "latency_ms": int(latency * 1000), "request_id": request_id,
-            "rewritten": text != original_text,
-            "original_query": original_text if text != original_text else None,
+            "cached": False, "latency_ms": int(latency * 1000),
+            "request_id": request_id,
+            "tool_calls": result.get("tool_calls", []),
+            "timing": result.get("timing", {}),
         },
-    }
-
-
-async def _combined_search(query, request_id):
-    tasks = [
-        call_node_service("/api/flight", {"query": query}, request_id),
-        call_node_service("/api/hotel", {"query": query}, request_id),
-        call_node_service("/api/poi", {"query": query}, request_id),
-    ]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    labels = ["flight", "hotel", "poi"]
-
-    combined_data = {}
-    any_success = False
-    for label, r in zip(labels, results):
-        if isinstance(r, Exception):
-            combined_data[label] = {"success": False, "error": "exception", "message": str(r)}
-        else:
-            combined_data[label] = r
-            if r.get("success"):
-                any_success = True
-
-    return {
-        "success": any_success,
-        "data": combined_data,
-        "combined": True,
     }
 
 
