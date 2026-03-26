@@ -1,0 +1,28 @@
+version: '3.8'
+
+services:
+  node-service:
+    build: ./node-service
+    ports:
+      - "3000:3000"
+    environment:
+      - MAX_CONCURRENT=10
+      - PORT=3000
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  python-api:
+    build: ./python-api
+    ports:
+      - "8000:8000"
+    depends_on:
+      node-service:
+        condition: service_healthy
+    environment:
+      - NODE_SERVICE_URL=http://node-service:3000
+    volumes:
+      - ./web-console/dist:/app/../web-console/dist:ro
