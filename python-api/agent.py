@@ -85,9 +85,8 @@ async def run_agent(user_text, session_context=None, request_id=""):
             items = _extract_items(result.get("data", {}))
             category = args.get("category", args.get("keyword", tc.function.name))
             for item in items:
-                item["_source_tool"] = tc.function.name
-                item["_category"] = category
-            all_items.extend(items)
+                enriched = {**item, "_source_tool": tc.function.name, "_category": category}
+                all_items.append(enriched)
 
     summary = _format_rich_summary(user_text, all_items, tool_call_info)
     total_ms = int((time.time() - t0) * 1000)
@@ -183,9 +182,9 @@ async def _execute_tools(tool_calls, request_id):
                 body["category"] = args["category"]
             tasks.append(call_node_service(endpoint, body, request_id))
         else:
-            async def _err():
-                return {"success": False, "error": "unknown_tool"}
-            tasks.append(_err())
+            async def _make_err(tool_name=name):
+                return {"success": False, "error": "unknown_tool", "message": f"Unknown: {tool_name}"}
+            tasks.append(_make_err())
     return await asyncio.gather(*tasks, return_exceptions=False)
 
 
@@ -197,11 +196,15 @@ def _parse_args(arguments):
 
 
 def _fallback_result(text, plan_ms=0):
+    """LLM unavailable — fall back to keyword-based intent + single search."""
+    from intent import _keyword_fallback
+    intent, params, _, _ = _keyword_fallback(text)
     return {
         "success": False,
-        "summary": "LLM 服务暂时不可用，请稍后重试。",
+        "summary": f"LLM 服务暂时不可用，已降级为关键词搜索模式。检测到意图: {intent}",
         "tool_calls": [],
         "data": {},
+        "fallback_intent": intent,
         "timing": {"plan_ms": plan_ms, "search_ms": 0, "total_ms": plan_ms},
     }
 
